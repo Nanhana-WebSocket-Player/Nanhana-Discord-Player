@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>なんはな！プレイヤー</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Hiragino Sans", "Noto Sans JP", sans-serif;
+    background: #1e1f22; color: #f2f3f5;
+    min-height: 100vh; padding: 16px;
+  }
+  h1 { font-size: 20px; margin: 4px 0 2px; }
+  h1 .star { color: #f5c542; }
+  .sub { color: #b5bac1; font-size: 13px; margin: 0 0 14px; }
+  .room {
+    display: flex; align-items: center; gap: 12px; width: 100%;
+    text-align: left; border: 1px solid #3f4147; border-radius: 12px;
+    background: #2b2d31; color: #f2f3f5; padding: 14px 16px;
+    margin: 0 0 10px; font-size: 16px; cursor: pointer;
+  }
+  .room:active { background: #35373c; }
+  .room.playing { border-color: #f5c542; }
+  .room .dot { width: 12px; height: 12px; border-radius: 50%; background: #80848e; flex: none; }
+  .room.live .dot { background: #f23f43; }
+  .room .meta { margin-left: auto; color: #b5bac1; font-size: 13px; text-align: right; }
+  .room .playmark { color: #f5c542; font-size: 18px; flex: none; }
+  #now {
+    border: 1px solid #3f4147; border-radius: 12px; background: #232428;
+    padding: 12px 16px; margin-top: 14px;
+  }
+  #nowTitle { font-size: 16px; margin: 0 0 4px; }
+  #status { color: #b5bac1; font-size: 13px; margin: 0; min-height: 18px; }
+  .controls { display: flex; align-items: center; gap: 14px; margin-top: 12px; }
+  #stopBtn {
+    border: 0; border-radius: 8px; background: #5865f2; color: #fff;
+    font-size: 15px; padding: 10px 18px; cursor: pointer;
+  }
+  #stopBtn:disabled { background: #4e5058; color: #b5bac1; cursor: default; }
+  .volwrap { display: flex; align-items: center; gap: 8px; color: #b5bac1; font-size: 13px; flex: 1; }
+  .volwrap input { flex: 1; accent-color: #f5c542; }
+  body.pip .rooms, body.pip .sub, body.pip .volwrap { display: none; }
+  body.pip { padding: 10px; }
+  body.pip h1 { font-size: 15px; }
+</style>
+</head>
+<body>
+  <h1><span class="star">★</span> なんはな！プレイヤー</h1>
+  <p class="sub">聞きたい部屋をタップしてね（聴く専用）</p>
+  <div class="rooms" id="rooms"></div>
+  <div id="now">
+    <p id="nowTitle">まだ再生していません</p>
+    <p id="status">部屋一覧を読み込んでいます…</p>
+    <div class="controls">
+      <button id="stopBtn" disabled>止める</button>
+      <label class="volwrap">音量 <input id="vol" type="range" min="0" max="100" value="90"></label>
+    </div>
+  </div>
+<script>
+(function () {
+  'use strict';
+
+  // ---------- Discordアクティビティ判定と挨拶（readyのみ、ログインなし） ----------
+  var params = new URLSearchParams(location.search);
+  var hostParts = location.hostname.split('.');
+  var inDiscord = location.hostname.endsWith('.discordsays.com') || !!params.get('frame_id');
+  var clientId = '';
+  if (location.hostname.endsWith('.discordsays.com') && /^[0-9]+$/.test(hostParts[0])) {
+    clientId = hostParts[0]; // {clientId}.discordsays.com から取るので、作り直し不要
+  }
+  var discordReady = false;
+
+  function sendToDiscord(opcode, data) {
+    try { window.parent.postMessage([opcode, data], '*'); } catch (e) { /* noop */ }
+  }
+  function nonce() {
+    return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+  function subscribeDiscord(evt) {
+    sendToDiscord(1, { cmd: 'SUBSCRIBE', evt: evt, args: {}, nonce: nonce() });
+  }
+  if (inDiscord && clientId && params.get('frame_id')) {
+    window.addEventListener('message', function (ev) {
+      var tuple = ev.data;
+      if (!Array.isArray(tuple) || tuple.length < 2) return;
+      var opcode = tuple[0], data = tuple[1] || {};
+      if (opcode !== 1) return;
+      if (data.evt === 'READY') {
+        discordReady = true;
+        subscribeDiscord('ACTIVITY_LAYOUT_MODE_UPDATE');
+        subscribeDiscord('ACTIVITY_PIP_MODE_UPDATE');
+        setStatusIfIdle('Discordの中で開いています。部屋を選んでね');
+      } else if (data.evt === 'ACTIVITY_LAYOUT_MODE_UPDATE') {
+        var mode = data.data && data.data.layout_mode;
+        document.body.classList.toggle('pip', mode === 1);
+      } else if (data.evt === 'ACTIVITY_PIP_MODE_UPDATE') {
+        var pip = !!(data.data && (data.data.is_pip_mode || data.data.pip_mode));
+        document.body.classList.toggle('pip', pip);
+      }
+    });
+    // Embedded App SDKのreadyに相当する最小の挨拶（postMessageハンドシェイク）
+    sendToDiscord(0, { v: 1, encoding: 'json', client_id: clientId, frame_id: params.get('frame_id') });
+  }
+
+  // ---------- 通信先 ----------
+  // Discord内はURLマッピング（/.proxy/...）経由、Discord外は直接接続
+  function channelsUrl() {
+    return inDiscord
+      ? '/.proxy/nanhana/api/listen/channels'
+      : 'https://nanhana.nanhana.workers.dev/api/listen/channels';
+  }
+  function listenWsUrl(channelId, sid) {
+    var q = '?channel=' + encodeURIComponent(channelId) + '&sid=' + encodeURIComponent(sid) + '&codec=both';
+    return inDiscord
+      ? 'wss://' + location.host + '/.proxy/stream/api/listen/ws' + q
+      : 'wss://nanhana-stream.nanhana.workers.dev/api/listen/ws' + q;
+  }
+
+  // ---------- 状態 ----------
+  var roomsEl = document.getElementById('rooms');
+  var nowTitleEl = document.getElementById('nowTitle');
+  var statusEl = document.getElementById('status');
+  var stopBtn = document.getElementById('stopBtn');
+  var volEl = document.getElementById('vol');
+
+  var channels = [];
+  var selectedId = null;      // 聞きたい部屋（配信待ち・再接続の対象）
+  var ws = null;
+  var pingTimer = null;
+  var retryTimer = null;
+  var audioCtx = null;
+  var gainNode = null;
+  var playHead = 0;           // 次に鳴らす時刻（ジッタバッファ）
+  var scheduled = [];         // 予約済みの音源（再同期・停止で破棄）
+  var endedFlag = false;
+  var lastMessageAt = 0;      // 最後にWSで何か受け取った時刻（死んだ接続の検出用）
+  var connectStartedAt = 0;
+  var lastResumeAt = 0;       // 戻ってきたときの処理の連打防止
+  var codecName = '';         // サーバーから知らされた形式（opus / pcm など）
+  var opusDecoder = null;
+  var opusLoading = null;     // 初期化中の約束（Promise）
+  var opusFailed = false;
+  var opusQueue = [];         // デコーダ準備中に届いたOpus束（上限あり）
+  var sid = '';
+  try {
+    var buf = new Uint8Array(12);
+    (window.crypto || window.msCrypto).getRandomValues(buf);
+    sid = Array.prototype.map.call(buf, function (b) {
+      return ('0' + b.toString(16)).slice(-2);
+    }).join('');
+  } catch (e) {
+    sid = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+
+  try {
+    var savedVol = localStorage.getItem('nanhana-discord-player-vol');
+    if (savedVol !== null) volEl.value = savedVol;
+  } catch (e) { /* Discord内では保存できない場合がある */ }
+
+  function setStatus(text) { statusEl.textContent = text; }
+  function setStatusIfIdle(text) { if (!selectedId) setStatus(text); }
+  function channelName(id) {
+    for (var i = 0; i < channels.length; i++) {
+      if (String(channels[i].id) === String(id)) return channels[i].name;
+    }
+    return id + '号室';
+  }
+
+  // ---------- 部屋一覧 ----------
+  function renderRooms() {
+    roomsEl.textContent = '';
+    channels.forEach(function (ch) {
+      var btn = document.createElement('button');
+      btn.className = 'room' + (ch.live ? ' live' : '') +
+        (String(ch.id) === String(selectedId) ? ' playing' : '');
+      btn.dataset.id = String(ch.id);
+      var dot = document.createElement('span'); dot.className = 'dot';
+      var name = document.createElement('span'); name.textContent = ch.name;
+      var meta = document.createElement('span'); meta.className = 'meta';
+      meta.textContent = ch.live
+        ? '配信中 ・ ' + (ch.listeners || 0) + '人が聞いています'
+        : '配信していません';
+      var mark = document.createElement('span'); mark.className = 'playmark';
+      mark.textContent = String(ch.id) === String(selectedId) ? '♪' : '▶';
+      btn.appendChild(dot); btn.appendChild(name);
+      btn.appendChild(meta); btn.appendChild(mark);
+      btn.addEventListener('click', function () { play(ch.id); });
+      roomsEl.appendChild(btn);
+    });
+  }
+
+  function refreshChannels() {
+    return fetch(channelsUrl(), { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+      .then(function (data) {
+        channels = (data && data.channels) || [];
+        renderRooms();
+        if (!selectedId) {
+          var liveCount = channels.filter(function (c) { return c.live; }).length;
+          setStatus(liveCount > 0
+            ? '配信中の部屋があります。タップで再生'
+            : '今はどの部屋も配信していません。部屋を選んで待つこともできます');
+        }
+      })
+      .catch(function () {
+        if (!selectedId) setStatus('部屋一覧を取得できませんでした。少し待ってね');
+      });
+  }
+
+  // ---------- 音声再生（PCM 48kHzモノラル、Web Audio） ----------
+  function ensureAudio() {
+    if (audioCtx && audioCtx.state === 'closed') { audioCtx = null; gainNode = null; }
+    if (!audioCtx) {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AC();
+      gainNode = audioCtx.createGain(); // iPhone対策: 音量はGainNodeで変える
+      gainNode.gain.value = Number(volEl.value) / 100;
+      gainNode.connect(audioCtx.destination);
+    }
+    // iPhoneでは離れている間に suspended / interrupted になることがある
+    if (audioCtx.state !== 'running' && audioCtx.resume) {
+      var p = audioCtx.resume();
+      if (p && p.catch) p.catch(function () { /* 次の操作で再試行 */ });
+    }
+  }
+
+  function dropScheduled() {
+    scheduled.forEach(function (src) { try { src.stop(); } catch (e) { /* noop */ } });
+    scheduled = [];
+    playHead = 0;
+  }
+
+  function playPcm(bytes) {
+    // bytes: 印バイトを除いたPCM16LE（1秒分）
+    var samples = Math.floor(bytes.length / 2);
+    if (samples < 1) return;
+    var view = new DataView(bytes.buffer, bytes.byteOffset, samples * 2);
+    var pcm = new Int16Array(samples);
+    for (var i = 0; i < samples; i++) pcm[i] = view.getInt16(i * 2, true);
+    playInt16(pcm, 256);
+  }
+
+  function playInt16(pcm, fadeSamples) {
+    var samples = pcm.length;
+    if (samples < 1 || !audioCtx) return;
+    var buffer = audioCtx.createBuffer(1, samples, 48000);
+    var ch = buffer.getChannelData(0);
+    for (var i = 0; i < samples; i++) ch[i] = pcm[i] / 32768;
+    // 境目のクリック音対策に先頭・末尾へ短いフェード
+    // （Opus束は100msごとなので、うねらないようごく短くする）
+    var fade = Math.min(fadeSamples, Math.floor(samples / 2));
+    for (var f = 0; f < fade; f++) {
+      var g = f / fade;
+      ch[f] *= g;
+      ch[samples - 1 - f] *= g;
+    }
+    var now = audioCtx.currentTime;
+    if (!playHead || playHead < now) playHead = now + 1.0;      // 枯渇したら溜め直す
+    if (playHead > now + 4.0) { dropScheduled(); playHead = now + 2.0; } // 溜まりすぎは再同期
+    var src = audioCtx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(gainNode);
+    src.start(playHead);
+    playHead += samples / 48000;
+    scheduled.push(src);
+    src.onended = function () {
+      var idx = scheduled.indexOf(src);
+      if (idx >= 0) scheduled.splice(idx, 1);
+    };
+    if (scheduled.length > 60) scheduled.splice(0, scheduled.length - 60);
+  }
+
+  // ---------- Opus（libopus-wasmを遅延読み込み） ----------
+  function opusModuleUrls() {
+    // Discord内はURLマッピング経由（/.proxy/...）を先に試し、だめなら直接パス
+    return inDiscord
+      ? ['/.proxy/opus/index.js?v=2', '/opus/index.js?v=2']
+      : ['/opus/index.js?v=2'];
+  }
+  function importOpusModule() {
+    if (window.__nanhanaOpusLoader) return window.__nanhanaOpusLoader(); // 検証用差し替え
+    var urls = opusModuleUrls();
+    var i = 0;
+    function attempt() {
+      return import(urls[i]).catch(function (e) {
+        i++;
+        if (i < urls.length) return attempt();
+        throw e;
+      });
+    }
+    return attempt();
+  }
+  function ensureOpusDecoder() {
+    if (opusDecoder || opusLoading || opusFailed) return;
+    opusLoading = importOpusModule()
+      .then(function (mod) { return mod.createDecoder({ channels: 1, sampleRate: 48000 }); })
+      .then(function (dec) {
+        opusDecoder = dec;
+        opusLoading = null;
+        var queued = opusQueue;
+        opusQueue = [];
+        queued.forEach(decodeOpusBundle);
+      })
+      .catch(function () {
+        opusLoading = null;
+        opusFailed = true;
+        opusQueue = [];
+        if (selectedId && !endedFlag) {
+          setStatus('音の準備（Opus）に失敗しました。部屋を選び直してみてね');
+        }
+      });
+  }
+  function handleOpusBundle(bytes) {
+    if (opusDecoder) { decodeOpusBundle(bytes); return; }
+    if (opusFailed) return; // 失敗表示済み。選び直し・戻ってきたときに再試行する
+    opusQueue.push(bytes);
+    if (opusQueue.length > 30) opusQueue.splice(0, opusQueue.length - 30); // 古い束は捨てる
+    ensureOpusDecoder();
+  }
+  function decodeOpusBundle(bytes) {
+    // 束の形式: 20msパケット×5個（100ms分）。各パケットは2バイト長（u16 LE）前置
+    var parts = [];
+    var total = 0;
+    var offset = 0;
+    while (offset + 2 <= bytes.length) {
+      var len = bytes[offset] | (bytes[offset + 1] << 8);
+      offset += 2;
+      if (len < 1 || offset + len > bytes.length) return; // 壊れた束は捨てる
+      var decoded;
+      try {
+        decoded = opusDecoder.decode(bytes.subarray(offset, offset + len));
+      } catch (e) { return; }
+      offset += len;
+      parts.push(decoded);
+      total += decoded.length;
+    }
+    if (!total) return;
+    // 束内は連結してから1回で渡す（100msごとのフェードでうねらないように）
+    var joined = new Int16Array(total);
+    var pos = 0;
+    parts.forEach(function (part) { joined.set(part, pos); pos += part.length; });
+    playInt16(joined, 48);
+  }
+
+  function clearTimers() {
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  }
+
+  function closeWs() {
+    clearTimers();
+    if (ws) {
+      var old = ws; ws = null;
+      old.onopen = old.onmessage = old.onclose = old.onerror = null;
+      try { old.close(); } catch (e) { /* noop */ }
+    }
+  }
+
+  function connect() {
+    if (!selectedId) return;
+    closeWs();
+    dropScheduled();
+    opusQueue = [];
+    if (opusDecoder && opusDecoder.reset) {
+      try { opusDecoder.reset(); } catch (e) { /* noop */ }
+    }
+    endedFlag = false;
+    var sock;
+    try {
+      sock = new WebSocket(listenWsUrl(selectedId, sid));
+    } catch (e) {
+      scheduleRetry('接続できませんでした');
+      return;
+    }
+    ws = sock;
+    connectStartedAt = Date.now();
+    lastMessageAt = connectStartedAt;
+    sock.binaryType = 'arraybuffer';
+    sock.onopen = function () {
+      setStatus('再生中です（音が出るまで少し待ってね）');
+      pingTimer = setInterval(function () {
+        if (ws === sock && sock.readyState === 1) {
+          try { sock.send('ping'); } catch (e) { /* noop */ }
+        }
+      }, 25000);
+    };
+    sock.onmessage = function (ev) {
+      if (ws !== sock) return;
+      lastMessageAt = Date.now();
+      if (typeof ev.data === 'string') {
+        try {
+          var j = JSON.parse(ev.data);
+          if (j && j.t === 'end') {
+            endedFlag = true;
+            stopAll('配信が終わりました');
+          } else if (j && j.t === 'codec') {
+            codecName = String(j.codec || j.value || '');
+            if (codecName.indexOf('opus') >= 0) ensureOpusDecoder();
+            if (selectedId && !endedFlag && codecName) {
+              setStatus('再生中です（' + (codecName.indexOf('opus') >= 0 ? 'Opus' : codecName) +
+                '・音が出るまで少し待ってね）');
+            }
+          }
+        } catch (e) { /* pong等は無視 */ }
+        return;
+      }
+      var raw = new Uint8Array(ev.data);
+      if (raw.length < 2) return;
+      if (raw[0] === 3) handleOpusBundle(raw.slice(1));      // 印3: Opus束
+      else if (raw[0] === 1) playPcm(raw.slice(1));          // 印1: PCM
+      // 知らない印は無視する
+    };
+    sock.onclose = function () {
+      if (ws !== sock) return;
+      ws = null;
+      clearTimers();
+      if (!selectedId || endedFlag) return;
+      // 配信していない・一時的な切断は、選んだ部屋のまま待ち直す
+      scheduleRetry('配信待ち・再接続中です');
+    };
+    sock.onerror = function () { /* onclose側で処理 */ };
+  }
+
+  function scheduleRetry(message) {
+    setStatus(message + '（始まったら自動で再生します）');
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimeout(function () { retryTimer = null; connect(); }, 5000);
+  }
+
+  function play(id) {
+    ensureAudio(); // タップの中で音声を解錠する
+    if (opusFailed) opusFailed = false; // 選び直したらOpus準備をやり直す
+    ensureOpusDecoder(); // 束が届く前に読み込んでおく（ページ表示時には読まない）
+    selectedId = String(id);
+    nowTitleEl.textContent = channelName(id) + ' を聞いています';
+    stopBtn.disabled = false;
+    setStatus('接続しています…');
+    renderRooms();
+    connect();
+    refreshChannels();
+  }
+
+  function stopAll(message) {
+    selectedId = null;
+    closeWs();
+    dropScheduled();
+    opusQueue = [];
+    nowTitleEl.textContent = 'まだ再生していません';
+    stopBtn.disabled = true;
+    setStatus(message || '止めました');
+    renderRooms();
+  }
+
+  // ---------- 戻ってきたら自動で再生し直す ----------
+  // Discordアプリから離れると音が止まることがある。戻ったときに
+  // 音声を再開し、死んだ接続は繋ぎ直し、溜まった予約音声は捨てて最新から鳴らす。
+  // 止めるボタンを押した後・配信終了後は selectedId が無いので再開しない。
+  function resumePlayback() {
+    if (!selectedId || endedFlag) return;
+    if (document.hidden) return;
+    var now = Date.now();
+    if (now - lastResumeAt < 1000) return; // visible/focus/pageshow の連打をまとめる
+    lastResumeAt = now;
+    var audioWasBad = !audioCtx || audioCtx.state !== 'running';
+    ensureAudio(); // suspended / interrupted でも resume を試みる
+    if (opusFailed) { opusFailed = false; ensureOpusDecoder(); }
+    var wsDead = !ws || ws.readyState === 2 || ws.readyState === 3 ||
+      (ws.readyState === 0 && now - connectStartedAt > 10000) ||
+      (ws.readyState === 1 && now - lastMessageAt > 12000);
+    if (wsDead) {
+      setStatus('戻ってきたので再生し直しています…');
+      connect(); // 予約音声の破棄と再接続は connect 側で行う
+    } else if (audioWasBad) {
+      dropScheduled(); // 溜まった分は捨てて、次に届く音から鳴らす
+      opusQueue = [];
+    }
+    refreshChannels();
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) resumePlayback();
+  });
+  window.addEventListener('focus', resumePlayback);
+  window.addEventListener('pageshow', resumePlayback);
+
+  stopBtn.addEventListener('click', function () { stopAll('止めました'); });
+  volEl.addEventListener('input', function () {
+    if (gainNode) gainNode.gain.value = Number(volEl.value) / 100;
+    try { localStorage.setItem('nanhana-discord-player-vol', volEl.value); } catch (e) { /* noop */ }
+  });
+
+  refreshChannels();
+  setInterval(function () {
+    if (!document.hidden) refreshChannels();
+  }, 10000);
+
+  // 検証用フック（通常利用では使わない）
+  window.__nanhanaDiscordPlayer = {
+    inDiscord: inDiscord,
+    clientId: clientId,
+    channelsUrl: channelsUrl,
+    listenWsUrl: function (id) { return listenWsUrl(id, sid); },
+    isDiscordReady: function () { return discordReady; },
+    opusModuleUrls: opusModuleUrls,
+    getState: function () {
+      return {
+        selectedId: selectedId, endedFlag: endedFlag, codecName: codecName,
+        opusReady: !!opusDecoder, opusFailed: opusFailed, opusQueued: opusQueue.length,
+        wsReadyState: ws ? ws.readyState : null
+      };
+    }
+  };
+})();
+</script>
+</body>
+</html>
