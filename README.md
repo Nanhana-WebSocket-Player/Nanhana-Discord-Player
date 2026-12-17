@@ -57,6 +57,25 @@ python3 build.py
 
 詳しい手順は [SETUP.md](SETUP.md) を参照してください。
 
+### 公開コードと本番の対応（自動デプロイ）
+
+本番Worker `nanhana-discord-player` は、このリポジトリの `main` へのpushで
+GitHub Actions（[.github/workflows/deploy.yml](.github/workflows/deploy.yml)）が
+自動デプロイします。手作業の貼り付けデプロイはしていません。
+
+- どのcommitがいつデプロイされたかは、リポジトリの **Actions** タブで誰でも確認できます
+- ビルド時にcommitの短縮ハッシュが埋め込まれ、
+  [`/healthz`](https://nanhana-discord-player.nanhana.workers.dev/healthz) と
+  プレイヤー画面の下部に `version` / `commit` として表示されます。
+  表示されたcommitがGitHubの履歴と一致するか、誰でも照合できます
+- 接続記録を残さないため、`wrangler.toml` でWorkers Logs（Observability）を
+  明示的に無効化しています
+- 運営者向けの手順（APIトークンとSecretsの設定）は [DEPLOY.md](DEPLOY.md) にあります
+
+限界: これは「公開コードと本番の対応を確かめやすくする」仕組みであり、
+完全な同一性の証明ではありません。ワークフロー自体の変更も履歴に公開されますが、
+運営者が管理するサーバーである以上、原理的な限界は残ります。
+
 ### ライセンス
 
 GPL-2.0-or-later（[LICENSE](LICENSE)）。同梱するlibopus-wasmはMIT（[LICENSE-libopus-wasm.txt](LICENSE-libopus-wasm.txt)）、その中のlibopusはBSD系ライセンスです（[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
@@ -117,6 +136,26 @@ This produces `worker.js` (the deployable, generated file) and `worker_discord_p
 3. Register the three URL mappings above (the `/` target is your Worker's hostname)
 
 See [SETUP.md](SETUP.md) for details (in Japanese).
+
+### Public code vs. production (automatic deployment)
+
+The production Worker `nanhana-discord-player` is deployed automatically by
+GitHub Actions ([.github/workflows/deploy.yml](.github/workflows/deploy.yml))
+on every push to `main`. There is no manual copy-paste deployment.
+
+- Anyone can see which commit was deployed and when, in the repository's **Actions** tab
+- The short commit hash is embedded at build time and shown at
+  [`/healthz`](https://nanhana-discord-player.nanhana.workers.dev/healthz)
+  and at the bottom of the player screen as `version` / `commit`, so anyone
+  can check it against the GitHub history
+- Workers Logs (Observability) are explicitly disabled in `wrangler.toml`,
+  so no connection records are kept
+- Operator setup (API token and Secrets) is documented in [DEPLOY.md](DEPLOY.md) (in Japanese)
+
+Limit: this makes the correspondence between public code and production
+verifiable, but it is not a complete proof of identity. Changes to the
+workflow itself are also public in the history, but a server run by an
+operator always retains a fundamental limit.
 
 ### License
 

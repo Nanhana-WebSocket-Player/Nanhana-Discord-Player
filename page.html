@@ -44,6 +44,8 @@
   body.pip .rooms, body.pip .sub, body.pip .volwrap { display: none; }
   body.pip { padding: 10px; }
   body.pip h1 { font-size: 15px; }
+  #buildInfo { color: #80848e; font-size: 11px; margin: 14px 0 0; text-align: right; }
+  body.pip #buildInfo { display: none; }
 </style>
 </head>
 <body>
@@ -58,6 +60,7 @@
       <label class="volwrap">音量 <input id="vol" type="range" min="0" max="100" value="90"></label>
     </div>
   </div>
+  <p id="buildInfo">版情報を読み込んでいます…</p>
 <script>
 (function () {
   'use strict';
@@ -489,6 +492,16 @@
     if (gainNode) gainNode.gain.value = Number(volEl.value) / 100;
     try { localStorage.setItem('nanhana-discord-player-vol', volEl.value); } catch (e) { /* noop */ }
   });
+
+  // 版表示: 実際に動いているWorkerのhealthzから取得する（公開コードとの対応確認用）
+  (function showBuildInfo() {
+    var el = document.getElementById('buildInfo');
+    if (!el) return;
+    var url = inDiscord ? '/.proxy/healthz' : '/healthz';
+    fetch(url, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
+      el.textContent = 'version ' + (d.version || 'unknown') + ' / commit ' + (d.commit || 'unknown');
+    }).catch(function () { el.textContent = 'version unknown / commit unknown'; });
+  })();
 
   refreshChannels();
   setInterval(function () {

@@ -1,0 +1,22 @@
+# なんはな！Discord用プレイヤーのデプロイ設定。
+# GitHub Actions（.github/workflows/deploy.yml）から wrangler deploy する。
+# アカウントIDはここに書かず、GitHub Secrets の CLOUDFLARE_ACCOUNT_ID を使う。
+name = "nanhana-discord-player"
+main = "worker.js"
+compatibility_date = "2026-12-17"
+workers_dev = true
+
+# 接続記録を残さない方針のため、ログ系はすべて明示的に無効にする。
+# （新しいWorkerでは既定で有効になるため、省略しないこと）
+logpush = false
+
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+persist = false
+
+[observability.traces]
+enabled = false

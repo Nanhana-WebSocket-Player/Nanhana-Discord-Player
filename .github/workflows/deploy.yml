@@ -1,0 +1,50 @@
+name: Deploy to Cloudflare Workers
+
+# mainへpushするたびに、公開コードをそのまま本番Workerへデプロイする。
+# 実行履歴（どのcommitがいつデプロイされたか）はActionsタブで誰でも見られる。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      # GITHUB_SHA はActionsが自動で渡す。build.py が短縮commitを
+      # worker.js に埋め込み、healthzとページ下部に表示される。
+      - name: Build worker.js
+        run: python3 build.py
+
+      - name: Syntax check
+        run: node --check worker.js
+
+      - name: Deploy with Wrangler
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy

@@ -15,6 +15,8 @@ libopus-wasm は /opus/index.js と /opus/generated.mjs として配信し、
 """
 import base64
 import json
+import os
+import re
 import pathlib
 import zipfile
 
@@ -36,6 +38,12 @@ generated_b64 = base64.b64encode(generated.encode("utf-8")).decode("ascii")
 assert base64.b64decode(generated_b64).decode("utf-8") == generated
 assert "codec=both" in page
 
+# 版情報: GitHub Actionsでは GITHUB_SHA が自動で入る。手元ビルドでは
+# BUILD_COMMIT を渡せる。どちらも無ければ正直に unknown と表示する。
+BUILD_VERSION = "v5"
+_raw_commit = (os.environ.get("BUILD_COMMIT") or os.environ.get("GITHUB_SHA") or "").strip().lower()
+BUILD_COMMIT = _raw_commit[:7] if re.fullmatch(r"[0-9a-f]{7,40}", _raw_commit) else "unknown"
+
 worker = f"""// なんはな！Discord用プレイヤー
 // Discordアクティビティの中で開く、聴く専用プレイヤー。
 // 本体サイトとは別の小さなWorker。データベースも秘密の鍵も使わない。
@@ -50,6 +58,8 @@ worker = f"""// なんはな！Discord用プレイヤー
 //     /.proxy/opus/...    -> このWorker自身（Opus資産）
 //   Discord外（通常ブラウザ）: 上記ホストへ直接接続（動作確認用）
 
+const BUILD_VERSION = "{BUILD_VERSION}";
+const BUILD_COMMIT = "{BUILD_COMMIT}";
 const PAGE = {json.dumps(page, ensure_ascii=False)};
 const OPUS_INDEX = {json.dumps(index_js, ensure_ascii=False)};
 const OPUS_GENERATED_B64 = "{generated_b64}";
@@ -92,7 +102,7 @@ export default {{
       }});
     }}
     if (url.pathname === "/healthz") {{
-      return new Response(JSON.stringify({{ ok: true, app: "nanhana-discord-player", stage: 2, version: "v4" }}), {{
+      return new Response(JSON.stringify({{ ok: true, app: "nanhana-discord-player", stage: 2, version: BUILD_VERSION, commit: BUILD_COMMIT }}), {{
         headers: {{ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }},
       }});
     }}
@@ -110,5 +120,6 @@ zip_path = ROOT / "worker_discord_player.zip"
 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("worker.js", worker)
 print("libopus-wasm", version)
+print("build", BUILD_VERSION, BUILD_COMMIT)
 print("worker.js", len(worker.encode("utf-8")), "bytes")
 print("zip", zip_path, zip_path.stat().st_size, "bytes")
